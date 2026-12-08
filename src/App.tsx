@@ -85,7 +85,7 @@ import { GeneratorView } from './components/GeneratorView';
 import { IdentityView } from './components/IdentityView';
 import { KartuSoalView } from './components/KartuSoalView';
 import { KisiKisiView } from './components/KisiKisiView';
-import { LoginView } from './components/LoginView';
+import { AuthNotice, LoginView } from './components/LoginView';
 import { PreviewPrintView } from './components/PreviewPrintView';
 import { SettingsView } from './components/SettingsView';
 import { SourcesView } from './components/SourcesView';
@@ -171,7 +171,7 @@ const LAST_ACTIVE_STORAGE_KEY = 'smpn2darmaraja_last_assessment_id';
 function AppWorkspace() {
   const [authReady, setAuthReady] = useState(false);
   const [fbUser, setFbUser] = useState<User | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<AuthNotice | null>(null);
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [settings, setSettings] = useState<SchoolSettings>(DEFAULT_SCHOOL_SETTINGS);
@@ -204,7 +204,9 @@ function AppWorkspace() {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFbUser(user);
       setAuthReady(true);
-      if (!user) {
+      if (user) {
+        setAuthNotice(null);
+      } else {
         setProfile(null);
         setAssessments([]);
         setSources([]);
@@ -218,7 +220,7 @@ function AppWorkspace() {
   const loadWorkspaceData = useCallback(
     async (user: User) => {
       setLoadingData(true);
-      setAuthError(null);
+      setAuthNotice(null);
       try {
         const userProfile = await ensureUserProfile(user);
         setProfile(userProfile);
@@ -249,7 +251,7 @@ function AppWorkspace() {
         }
       } catch (err) {
         const msg = formatFriendlyError(err);
-        setAuthError(msg);
+        setAuthNotice({ message: msg, tone: 'error' });
         notify(msg, 'error');
       } finally {
         setLoadingData(false);
@@ -439,11 +441,20 @@ function AppWorkspace() {
   };
 
   const handleSignIn = async () => {
-    setAuthError(null);
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      setAuthError(formatFriendlyError(err));
+    setAuthNotice(null);
+    const result = await signInWithGoogle();
+    if (result.status === 'cancelled' && result.message) {
+      setAuthNotice({
+        message: result.message,
+        tone: 'warning',
+        suggestNewTab: result.suggestNewTab,
+      });
+    } else if (result.status === 'error' && result.message) {
+      setAuthNotice({
+        message: result.message,
+        tone: 'error',
+        suggestNewTab: result.suggestNewTab,
+      });
     }
   };
 
@@ -458,7 +469,13 @@ function AppWorkspace() {
 
   // --- Gate 2: Sign in screen ---
   if (!fbUser) {
-    return <LoginView onSignIn={handleSignIn} error={authError} />;
+    return (
+      <LoginView
+        onSignIn={handleSignIn}
+        notice={authNotice}
+        onDismissNotice={() => setAuthNotice(null)}
+      />
+    );
   }
 
   // --- Gate 3: Workspace loading ---
@@ -469,9 +486,9 @@ function AppWorkspace() {
         <p className="text-sm font-medium text-[#0B1F3A]">
           Menyiapkan database asesmen & pustaka materi...
         </p>
-        {authError && (
+        {authNotice && (
           <div className="max-w-md mt-2 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-            {authError}
+            {authNotice.message}
             <div className="mt-2 flex justify-center gap-3">
               <button
                 type="button"

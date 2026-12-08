@@ -1,18 +1,43 @@
 import { useState } from 'react';
-import { BookOpenCheck, FileText, ShieldCheck, Layers } from 'lucide-react';
+import {
+  AlertCircle,
+  BookOpenCheck,
+  ExternalLink,
+  FileText,
+  Info,
+  Layers,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import { SCHOOL_CAMPUS_URL, SCHOOL_CREST_URL, SCHOOL_OFFICIAL } from '../constants';
+
+export interface AuthNotice {
+  message: string;
+  tone: 'warning' | 'error';
+  suggestNewTab?: boolean;
+}
 
 interface LoginViewProps {
   onSignIn: () => Promise<void>;
-  error: string | null;
+  notice: AuthNotice | null;
+  onDismissNotice?: () => void;
 }
 
-export function LoginView({ onSignIn, error }: LoginViewProps) {
+export function LoginView({ onSignIn, notice, onDismissNotice }: LoginViewProps) {
   const [loading, setLoading] = useState(false);
   const [heroError, setHeroError] = useState(false);
   const [logoError, setLogoError] = useState(false);
+  const [isInIframe] = useState(() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  });
+  const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
 
   const handleClick = async () => {
+    if (loading) return;
     setLoading(true);
     try {
       await onSignIn();
@@ -118,9 +143,55 @@ export function LoginView({ onSignIn, error }: LoginViewProps) {
             dan kartu soal secara otomatis di cloud sekolah.
           </p>
 
-          {error && (
-            <div className="mb-6 p-3.5 rounded-lg border border-red-200 bg-red-50 text-xs text-red-800 leading-relaxed">
-              {error}
+          {notice && (
+            <div
+              role="status"
+              className={`mb-6 p-3.5 rounded-lg border text-xs leading-relaxed ${
+                notice.tone === 'warning'
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : 'border-red-200 bg-red-50 text-red-800'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {notice.tone === 'warning' ? (
+                  <Info className="w-4 h-4 text-amber-700 mt-0.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-red-700 mt-0.5 shrink-0" />
+                )}
+                <div className="flex-1 min-w-0">
+                  <p className="font-medium mb-0.5">
+                    {notice.tone === 'warning'
+                      ? 'Login Google belum selesai'
+                      : 'Gagal masuk dengan Google'}
+                  </p>
+                  <p>{notice.message}</p>
+                  {(notice.suggestNewTab || isInIframe) && currentUrl && (
+                    <a
+                      href={currentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex items-center gap-1.5 mt-2 font-medium underline underline-offset-2 ${
+                        notice.tone === 'warning'
+                          ? 'text-amber-950 hover:text-amber-800'
+                          : 'text-red-900 hover:text-red-700'
+                      }`}
+                    >
+                      <span>Buka aplikasi di tab baru</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
+                {onDismissNotice && (
+                  <button
+                    type="button"
+                    onClick={onDismissNotice}
+                    aria-label="Tutup pemberitahuan"
+                    className="p-0.5 rounded opacity-70 hover:opacity-100 shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -128,7 +199,7 @@ export function LoginView({ onSignIn, error }: LoginViewProps) {
             type="button"
             onClick={handleClick}
             disabled={loading}
-            className="w-full flex items-center justify-center gap-3 px-5 py-3.5 rounded-lg bg-[#0B1F3A] hover:bg-[#132D52] disabled:opacity-60 text-white font-medium text-sm transition-colors"
+            className="w-full flex items-center justify-center gap-3 px-5 py-3.5 rounded-lg bg-[#0B1F3A] hover:bg-[#132D52] disabled:opacity-60 text-white font-medium text-sm transition-colors cursor-pointer"
           >
             <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
               <path
@@ -136,8 +207,23 @@ export function LoginView({ onSignIn, error }: LoginViewProps) {
                 d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.48-1.69 4.35-5.27 4.35-3.17 0-5.76-2.63-5.76-5.88s2.59-5.88 5.76-5.88c1.81 0 3.02.77 3.71 1.44l2.53-2.45C16.79 4.15 14.69 3.2 12.17 3.2 7.21 3.2 3.2 7.22 3.2 12.17s4.01 8.97 8.97 8.97c5.18 0 8.61-3.64 8.61-8.77 0-.59-.06-1.04-.14-1.27z"
               />
             </svg>
-            <span>{loading ? 'Menghubungkan ke Google...' : 'Masuk dengan Akun Google'}</span>
+            <span>{loading ? 'Menunggu jendela login Google...' : 'Masuk dengan Akun Google'}</span>
           </button>
+
+          {isInIframe && currentUrl && !notice && (
+            <p className="mt-3 text-[11px] text-slate-500 text-center leading-relaxed">
+              Jendela pop-up tidak muncul di tampilan pratinjau?{' '}
+              <a
+                href={currentUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#1E40AF] font-medium hover:underline inline-flex items-center gap-0.5"
+              >
+                Buka di tab baru
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </p>
+          )}
 
           <div className="mt-10 pt-8 border-t border-[#DCE3EC] space-y-4">
             <div className="flex items-start gap-3">
