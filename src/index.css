@@ -1,0 +1,116 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "Public Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-exam: "Times New Roman", Times, Georgia, serif;
+
+  --color-navy-950: #071426;
+  --color-navy-900: #0B1F3A;
+  --color-navy-800: #132D52;
+  --color-navy-700: #1D3E6E;
+  --color-academic-700: #1E40AF;
+  --color-academic-600: #2563EB;
+  --color-academic-50: #EFF4FF;
+  --color-gold-600: #A17822;
+  --color-gold-500: #B88A2E;
+  --color-gold-400: #D4AF5A;
+  --color-gold-100: #F8F1E1;
+  --color-canvas: #F7F9FC;
+  --color-line: #DCE3EC;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  button:not(:disabled),
+  select:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+}
+
+/* Official A4 print typography and layout */
+.exam-paper {
+  font-family: var(--font-exam);
+  color: #111827;
+  line-height: 1.48;
+  font-size: 11pt;
+}
+
+.exam-paper table {
+  border-collapse: collapse;
+}
+
+.exam-kop-border {
+  border-bottom: 3px solid #111827;
+  position: relative;
+}
+
+.exam-kop-border::after {
+  content: "";
+  display: block;
+  border-bottom: 1px solid #111827;
+  margin-top: 2px;
+  margin-bottom: -5px;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 15mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  .print-break-after {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

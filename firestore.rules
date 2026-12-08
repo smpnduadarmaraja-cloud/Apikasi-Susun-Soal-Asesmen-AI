@@ -1,0 +1,495 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Default-deny global catch-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Hardened Helpers ----------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() &&
+        request.auth.token.email is string &&
+        request.auth.token.email == 'smpnduadarmaraja@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isPenelaah() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'penelaah';
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isStringListBounded(val, maxItems) {
+      return val is list &&
+        val.size() <= maxItems &&
+        (val.size() == 0 || val[0] is string);
+    }
+
+    function isMapListBounded(val, maxItems) {
+      return val is list &&
+        val.size() <= maxItems &&
+        (val.size() == 0 || val[0] is map);
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidUserProfile(data, pathUid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'nip', 'subject', 'role', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'nip', 'subject', 'role', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == pathUid &&
+        isStringBounded(data.displayName, 1, 120) &&
+        isStringBounded(data.email, 3, 200) &&
+        isStringBounded(data.nip, 0, 40) &&
+        isStringBounded(data.subject, 0, 120) &&
+        data.role in ['wakasek_kurikulum', 'guru', 'penelaah'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, pathUid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == pathUid &&
+        isStringBounded(data.email, 3, 200) &&
+        isValidId(data.grantedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSchoolSettings(data, settingId) {
+      return settingId == 'default' &&
+        data.keys().hasAll([
+          'id', 'governmentHeader', 'departmentHeader', 'schoolName', 'schoolAddress',
+          'principalName', 'principalNip', 'defaultAcademicYear', 'defaultCurriculum',
+          'defaultAiModel', 'defaultMarginsMm', 'defaultFontFamily', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'governmentHeader', 'departmentHeader', 'schoolName', 'schoolAddress',
+          'principalName', 'principalNip', 'defaultAcademicYear', 'defaultCurriculum',
+          'defaultAiModel', 'defaultMarginsMm', 'defaultFontFamily', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.id == 'default' &&
+        isStringBounded(data.governmentHeader, 1, 160) &&
+        isStringBounded(data.departmentHeader, 1, 160) &&
+        isStringBounded(data.schoolName, 1, 160) &&
+        isStringBounded(data.schoolAddress, 1, 300) &&
+        isStringBounded(data.principalName, 1, 120) &&
+        isStringBounded(data.principalNip, 0, 40) &&
+        isStringBounded(data.defaultAcademicYear, 4, 20) &&
+        isStringBounded(data.defaultCurriculum, 1, 80) &&
+        data.defaultAiModel in ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] &&
+        data.defaultMarginsMm is map &&
+        data.defaultMarginsMm.keys().hasOnly(['top', 'bottom', 'left', 'right']) &&
+        data.defaultMarginsMm.top is number && data.defaultMarginsMm.top >= 5 && data.defaultMarginsMm.top <= 45 &&
+        data.defaultMarginsMm.bottom is number && data.defaultMarginsMm.bottom >= 5 && data.defaultMarginsMm.bottom <= 45 &&
+        data.defaultMarginsMm.left is number && data.defaultMarginsMm.left >= 5 && data.defaultMarginsMm.left <= 45 &&
+        data.defaultMarginsMm.right is number && data.defaultMarginsMm.right >= 5 && data.defaultMarginsMm.right <= 45 &&
+        data.defaultFontFamily in ['Times New Roman', 'Calibri', 'Arial', 'Georgia'] &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSourceMaterial(data) {
+      return data.keys().hasAll([
+          'ownerId', 'ownerName', 'fileName', 'fileSize', 'fileType', 'mimeType',
+          'extractionMethod', 'status', 'errorMessage', 'extractedText', 'charCount',
+          'pageOrSlideCount', 'subject', 'grade', 'semester', 'academicYear',
+          'tags', 'sharedWithSchool', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'ownerName', 'fileName', 'fileSize', 'fileType', 'mimeType',
+          'extractionMethod', 'status', 'errorMessage', 'extractedText', 'charCount',
+          'pageOrSlideCount', 'subject', 'grade', 'semester', 'academicYear',
+          'tags', 'sharedWithSchool', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isStringBounded(data.ownerName, 0, 120) &&
+        isStringBounded(data.fileName, 1, 200) &&
+        data.fileSize is number && data.fileSize >= 0 && data.fileSize <= 20000000 &&
+        isStringBounded(data.fileType, 1, 24) &&
+        isStringBounded(data.mimeType, 1, 120) &&
+        data.extractionMethod in ['docx', 'pdf', 'xlsx', 'pptx', 'txt', 'ocr_gemini', 'manual'] &&
+        data.status in ['success', 'error'] &&
+        isStringBounded(data.errorMessage, 0, 500) &&
+        isStringBounded(data.extractedText, 0, 160000) &&
+        data.charCount is number && data.charCount >= 0 && data.charCount <= 160000 &&
+        data.pageOrSlideCount is number && data.pageOrSlideCount >= 0 && data.pageOrSlideCount <= 2000 &&
+        isStringBounded(data.subject, 0, 120) &&
+        data.grade in ['VII', 'VIII', 'IX'] &&
+        data.semester in ['Ganjil', 'Genap'] &&
+        isStringBounded(data.academicYear, 4, 20) &&
+        isStringListBounded(data.tags, 10) &&
+        data.sharedWithSchool is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAssessment(data) {
+      return data.keys().hasAll([
+          'ownerId', 'ownerName', 'status', 'identity', 'sourceIds', 'analysis',
+          'composition', 'quality', 'exportPrefs', 'aiModel', 'questionCount',
+          'totalWeight', 'validationSummary', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'ownerName', 'status', 'identity', 'sourceIds', 'analysis',
+          'composition', 'quality', 'exportPrefs', 'aiModel', 'questionCount',
+          'totalWeight', 'validationSummary', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        isStringBounded(data.ownerName, 0, 120) &&
+        data.status in ['draft', 'generated', 'validated', 'final', 'locked'] &&
+        data.identity is map &&
+        isStringListBounded(data.sourceIds, 20) &&
+        (data.analysis == null || data.analysis is map) &&
+        data.composition is map &&
+        data.quality is map &&
+        data.exportPrefs is map &&
+        data.aiModel in ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] &&
+        data.questionCount is number && data.questionCount >= 0 && data.questionCount <= 120 &&
+        data.totalWeight is number && data.totalWeight >= 0 && data.totalWeight <= 1000 &&
+        (data.validationSummary == null || data.validationSummary is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestion(data, assessmentId) {
+      return data.keys().hasAll([
+          'assessmentId', 'ownerId', 'type', 'orderIndex', 'stimulus', 'questionText',
+          'options', 'correctAnswer', 'correctAnswers', 'pgkVariant', 'bsAnswer',
+          'matchingLeft', 'matchingRight', 'matchingKeys', 'shortAnswerKey',
+          'shortAnswerAlternatives', 'essayIdealAnswer', 'essayRubric',
+          'tujuanPembelajaran', 'materi', 'indikatorSoal', 'cognitiveLevel',
+          'difficulty', 'weight', 'sourceReference', 'explanation',
+          'locked', 'approved', 'validation', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'assessmentId', 'ownerId', 'type', 'orderIndex', 'stimulus', 'questionText',
+          'options', 'correctAnswer', 'correctAnswers', 'pgkVariant', 'bsAnswer',
+          'matchingLeft', 'matchingRight', 'matchingKeys', 'shortAnswerKey',
+          'shortAnswerAlternatives', 'essayIdealAnswer', 'essayRubric',
+          'tujuanPembelajaran', 'materi', 'indikatorSoal', 'cognitiveLevel',
+          'difficulty', 'weight', 'sourceReference', 'explanation',
+          'locked', 'approved', 'validation', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.assessmentId) &&
+        data.assessmentId == assessmentId &&
+        isValidId(data.ownerId) &&
+        data.type in ['PG', 'PGK', 'BS', 'MENJODOHKAN', 'ISIAN', 'URAIAN'] &&
+        data.orderIndex is number && data.orderIndex >= 0 && data.orderIndex <= 500 &&
+        isStringBounded(data.stimulus, 0, 8000) &&
+        isStringBounded(data.questionText, 0, 8000) &&
+        isMapListBounded(data.options, 6) &&
+        isStringBounded(data.correctAnswer, 0, 8) &&
+        isStringListBounded(data.correctAnswers, 6) &&
+        data.pgkVariant in ['pernyataan_benar', 'kombinasi_jawaban', 'ya_tidak_multi'] &&
+        data.bsAnswer in ['Benar', 'Salah'] &&
+        isMapListBounded(data.matchingLeft, 15) &&
+        isMapListBounded(data.matchingRight, 15) &&
+        isMapListBounded(data.matchingKeys, 15) &&
+        isStringBounded(data.shortAnswerKey, 0, 500) &&
+        isStringListBounded(data.shortAnswerAlternatives, 10) &&
+        isStringBounded(data.essayIdealAnswer, 0, 10000) &&
+        isMapListBounded(data.essayRubric, 10) &&
+        isStringBounded(data.tujuanPembelajaran, 0, 1500) &&
+        isStringBounded(data.materi, 0, 500) &&
+        isStringBounded(data.indikatorSoal, 0, 1500) &&
+        data.cognitiveLevel in ['C1', 'C2', 'C3', 'C4', 'C5', 'C6'] &&
+        data.difficulty in ['Mudah', 'Sedang', 'Sulit'] &&
+        data.weight is number && data.weight >= 0 && data.weight <= 100 &&
+        isStringBounded(data.sourceReference, 0, 300) &&
+        isStringBounded(data.explanation, 0, 4000) &&
+        data.locked is bool &&
+        data.approved is bool &&
+        (data.validation == null || data.validation is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---------- 1. Users Collection (PII Isolated) ----------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().role == 'guru' ||
+          (isBootstrappedAdmin() && incoming().role == 'wakasek_kurikulum')
+        );
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin / Wakasek Kurikulum may manage roles and profile fields
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'nip', 'subject', 'updatedAt'])) ||
+          // Tier 2: Owner may only edit non-privileged profile fields (role is locked)
+          (isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'nip', 'subject', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------- 2. Trusted Admins Lookup Collection ----------
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isBootstrappedAdmin() &&
+        isValidId(userId) &&
+        isValidAdminRecord(incoming(), userId) &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(userId) && userId != request.auth.uid;
+    }
+
+    // ---------- 3. Official School Settings ----------
+    match /schoolSettings/{settingId} {
+      allow get: if isVerified() && isValidId(settingId) && settingId == 'default';
+      allow list: if false;
+      allow create: if isAdmin() &&
+        isValidId(settingId) &&
+        isValidSchoolSettings(incoming(), settingId) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(settingId) &&
+        isValidSchoolSettings(incoming(), settingId) &&
+        incoming().id == existing().id &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'governmentHeader', 'departmentHeader', 'schoolName', 'schoolAddress',
+          'principalName', 'principalNip', 'defaultAcademicYear', 'defaultCurriculum',
+          'defaultAiModel', 'defaultMarginsMm', 'defaultFontFamily', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // ---------- 4. Source Materials Library ----------
+    match /sourceMaterials/{sourceId} {
+      allow get: if isVerified() && isValidId(sourceId) &&
+        (existing().ownerId == request.auth.uid || existing().sharedWithSchool == true || isAdmin() || isPenelaah());
+
+      allow list: if isVerified() &&
+        (resource.data.ownerId == request.auth.uid || resource.data.sharedWithSchool == true || isAdmin() || isPenelaah());
+
+      allow create: if isVerified() &&
+        isValidId(sourceId) &&
+        isValidSourceMaterial(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(sourceId) &&
+        isValidSourceMaterial(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fileName', 'extractedText', 'charCount', 'subject', 'grade', 'semester',
+            'academicYear', 'tags', 'sharedWithSchool', 'status', 'errorMessage',
+            'extractionMethod', 'fileSize', 'fileType', 'mimeType', 'pageOrSlideCount', 'updatedAt'
+          ])) ||
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fileName', 'extractedText', 'charCount', 'subject', 'grade', 'semester',
+            'academicYear', 'tags', 'sharedWithSchool', 'status', 'errorMessage',
+            'extractionMethod', 'fileSize', 'fileType', 'mimeType', 'pageOrSlideCount', 'updatedAt'
+          ]))
+        );
+
+      allow delete: if isVerified() && isValidId(sourceId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // ---------- 5. Assessments ----------
+    match /assessments/{assessmentId} {
+      allow get: if isVerified() && isValidId(assessmentId) &&
+        (existing().ownerId == request.auth.uid || isAdmin() || isPenelaah());
+
+      allow list: if isVerified() &&
+        (resource.data.ownerId == request.auth.uid || isAdmin() || isPenelaah());
+
+      allow create: if isVerified() &&
+        isValidId(assessmentId) &&
+        isValidAssessment(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status in ['draft', 'generated'] &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(assessmentId) &&
+        isValidAssessment(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin / Wakasek Kurikulum can update any non-immutable field including unlock
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerName', 'status', 'identity', 'sourceIds', 'analysis',
+            'composition', 'quality', 'exportPrefs', 'aiModel',
+            'questionCount', 'totalWeight', 'validationSummary', 'updatedAt'
+          ])) ||
+          // Tier 2: Owner updates while NOT in terminal 'locked' state
+          (existing().ownerId == request.auth.uid &&
+            existing().status != 'locked' &&
+            incoming().status != 'locked' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerName', 'status', 'identity', 'sourceIds', 'analysis',
+              'composition', 'quality', 'exportPrefs', 'aiModel',
+              'questionCount', 'totalWeight', 'validationSummary', 'updatedAt'
+            ])) ||
+          // Tier 3: Penelaah / Reviewer may only update validationSummary and status to validated
+          (isPenelaah() &&
+            existing().status != 'locked' &&
+            incoming().status in ['generated', 'validated'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'validationSummary', 'status', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isVerified() && isValidId(assessmentId) &&
+        (isAdmin() || (existing().ownerId == request.auth.uid && existing().status != 'locked'));
+
+      // ---------- 6. Questions Subcollection (Master Gate Protected) ----------
+      match /questions/{questionId} {
+        allow get: if isVerified() && isValidId(assessmentId) && isValidId(questionId) &&
+          exists(/databases/$(database)/documents/assessments/$(assessmentId)) &&
+          (
+            get(/databases/$(database)/documents/assessments/$(assessmentId)).data.ownerId == request.auth.uid ||
+            isAdmin() ||
+            isPenelaah()
+          );
+
+        allow list: if isVerified() && isValidId(assessmentId) &&
+          exists(/databases/$(database)/documents/assessments/$(assessmentId)) &&
+          (
+            get(/databases/$(database)/documents/assessments/$(assessmentId)).data.ownerId == request.auth.uid ||
+            isAdmin() ||
+            isPenelaah()
+          );
+
+        allow create: if isVerified() &&
+          isValidId(assessmentId) &&
+          isValidId(questionId) &&
+          isValidQuestion(incoming(), assessmentId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/assessments/$(assessmentId)) &&
+          (
+            isAdmin() ||
+            (
+              get(/databases/$(database)/documents/assessments/$(assessmentId)).data.ownerId == request.auth.uid &&
+              get(/databases/$(database)/documents/assessments/$(assessmentId)).data.status != 'locked' &&
+              incoming().ownerId == request.auth.uid
+            )
+          );
+
+        allow update: if isVerified() &&
+          isValidId(assessmentId) &&
+          isValidId(questionId) &&
+          isValidQuestion(incoming(), assessmentId) &&
+          incoming().assessmentId == existing().assessmentId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/assessments/$(assessmentId)) &&
+          (
+            // Tier 1: Admin full update
+            (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+              'type', 'orderIndex', 'stimulus', 'questionText', 'options',
+              'correctAnswer', 'correctAnswers', 'pgkVariant', 'bsAnswer',
+              'matchingLeft', 'matchingRight', 'matchingKeys', 'shortAnswerKey',
+              'shortAnswerAlternatives', 'essayIdealAnswer', 'essayRubric',
+              'tujuanPembelajaran', 'materi', 'indikatorSoal', 'cognitiveLevel',
+              'difficulty', 'weight', 'sourceReference', 'explanation',
+              'locked', 'approved', 'validation', 'updatedAt'
+            ])) ||
+            // Tier 2: Owner updates question while parent assessment is not locked
+            (get(/databases/$(database)/documents/assessments/$(assessmentId)).data.ownerId == request.auth.uid &&
+              get(/databases/$(database)/documents/assessments/$(assessmentId)).data.status != 'locked' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'type', 'orderIndex', 'stimulus', 'questionText', 'options',
+                'correctAnswer', 'correctAnswers', 'pgkVariant', 'bsAnswer',
+                'matchingLeft', 'matchingRight', 'matchingKeys', 'shortAnswerKey',
+                'shortAnswerAlternatives', 'essayIdealAnswer', 'essayRubric',
+                'tujuanPembelajaran', 'materi', 'indikatorSoal', 'cognitiveLevel',
+                'difficulty', 'weight', 'sourceReference', 'explanation',
+                'locked', 'approved', 'validation', 'updatedAt'
+              ])) ||
+            // Tier 3: Penelaah may only write validation feedback & approval toggle
+            (isPenelaah() &&
+              get(/databases/$(database)/documents/assessments/$(assessmentId)).data.status != 'locked' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'validation', 'approved', 'updatedAt'
+              ]))
+          );
+
+        allow delete: if isVerified() &&
+          isValidId(assessmentId) &&
+          isValidId(questionId) &&
+          exists(/databases/$(database)/documents/assessments/$(assessmentId)) &&
+          (
+            isAdmin() ||
+            (
+              get(/databases/$(database)/documents/assessments/$(assessmentId)).data.ownerId == request.auth.uid &&
+              get(/databases/$(database)/documents/assessments/$(assessmentId)).data.status != 'locked'
+            )
+          );
+      }
+    }
+  }
+}

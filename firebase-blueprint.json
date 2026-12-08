@@ -1,0 +1,254 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil pengguna terverifikasi (Wakasek Kurikulum, Guru, atau Penelaah) SMP Negeri 2 Darmaraja.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "nip": { "type": "string", "maxLength": 40 },
+        "subject": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["wakasek_kurikulum", "guru", "penelaah"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "nip", "subject", "role", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Daftar UID Wakil Kepala Sekolah Bidang Kurikulum / administrator terpercaya.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "SchoolSettings": {
+      "title": "SchoolSettings",
+      "description": "Pengaturan resmi kop surat, kepala sekolah, model AI default, dan margin cetak SMP Negeri 2 Darmaraja.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "governmentHeader": { "type": "string", "maxLength": 160 },
+        "departmentHeader": { "type": "string", "maxLength": 160 },
+        "schoolName": { "type": "string", "maxLength": 160 },
+        "schoolAddress": { "type": "string", "maxLength": 300 },
+        "principalName": { "type": "string", "maxLength": 120 },
+        "principalNip": { "type": "string", "maxLength": 40 },
+        "defaultAcademicYear": { "type": "string", "maxLength": 20 },
+        "defaultCurriculum": { "type": "string", "maxLength": 80 },
+        "defaultAiModel": { "type": "string", "enum": ["gemini-4-hydrogen", "gemini-3.1-flash-lite"] },
+        "defaultMarginsMm": { "type": "object" },
+        "defaultFontFamily": { "type": "string", "enum": ["Times New Roman", "Calibri", "Arial", "Georgia"] },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "governmentHeader",
+        "departmentHeader",
+        "schoolName",
+        "schoolAddress",
+        "principalName",
+        "principalNip",
+        "defaultAcademicYear",
+        "defaultCurriculum",
+        "defaultAiModel",
+        "defaultMarginsMm",
+        "defaultFontFamily",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "SourceMaterial": {
+      "title": "SourceMaterial",
+      "description": "Dokumen sumber materi pembelajaran dan ATP hasil ekstraksi / OCR untuk referensi penyusunan soal.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fileSize": { "type": "number" },
+        "fileType": { "type": "string", "maxLength": 24 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "extractionMethod": { "type": "string", "enum": ["docx", "pdf", "xlsx", "pptx", "txt", "ocr_gemini", "manual"] },
+        "status": { "type": "string", "enum": ["success", "error"] },
+        "errorMessage": { "type": "string", "maxLength": 500 },
+        "extractedText": { "type": "string", "maxLength": 160000 },
+        "charCount": { "type": "number" },
+        "pageOrSlideCount": { "type": "number" },
+        "subject": { "type": "string", "maxLength": 120 },
+        "grade": { "type": "string", "enum": ["VII", "VIII", "IX"] },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "tags": { "type": "array" },
+        "sharedWithSchool": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "fileName",
+        "fileSize",
+        "fileType",
+        "mimeType",
+        "extractionMethod",
+        "status",
+        "errorMessage",
+        "extractedText",
+        "charCount",
+        "pageOrSlideCount",
+        "subject",
+        "grade",
+        "semester",
+        "academicYear",
+        "tags",
+        "sharedWithSchool",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Assessment": {
+      "title": "Assessment",
+      "description": "Proyek asesmen sumatif lengkap dengan identitas, rujukan sumber materi, analisis AI, komposisi 6 bentuk, kualitas, dan preferensi ekspor.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["draft", "generated", "validated", "final", "locked"] },
+        "identity": { "type": "object" },
+        "sourceIds": { "type": "array" },
+        "analysis": { "type": "object" },
+        "composition": { "type": "object" },
+        "quality": { "type": "object" },
+        "exportPrefs": { "type": "object" },
+        "aiModel": { "type": "string", "enum": ["gemini-4-hydrogen", "gemini-3.1-flash-lite"] },
+        "questionCount": { "type": "number" },
+        "totalWeight": { "type": "number" },
+        "validationSummary": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "status",
+        "identity",
+        "sourceIds",
+        "analysis",
+        "composition",
+        "quality",
+        "exportPrefs",
+        "aiModel",
+        "questionCount",
+        "totalWeight",
+        "validationSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Satu butir soal asesmen (PG, PGK, BS, MENJODOHKAN, ISIAN, atau URAIAN) dalam subkoleksi asesmen.",
+      "type": "object",
+      "properties": {
+        "assessmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["PG", "PGK", "BS", "MENJODOHKAN", "ISIAN", "URAIAN"] },
+        "orderIndex": { "type": "number" },
+        "stimulus": { "type": "string", "maxLength": 8000 },
+        "questionText": { "type": "string", "maxLength": 8000 },
+        "options": { "type": "array" },
+        "correctAnswer": { "type": "string", "maxLength": 8 },
+        "correctAnswers": { "type": "array" },
+        "pgkVariant": { "type": "string", "enum": ["pernyataan_benar", "kombinasi_jawaban", "ya_tidak_multi"] },
+        "bsAnswer": { "type": "string", "enum": ["Benar", "Salah"] },
+        "matchingLeft": { "type": "array" },
+        "matchingRight": { "type": "array" },
+        "matchingKeys": { "type": "array" },
+        "shortAnswerKey": { "type": "string", "maxLength": 500 },
+        "shortAnswerAlternatives": { "type": "array" },
+        "essayIdealAnswer": { "type": "string", "maxLength": 10000 },
+        "essayRubric": { "type": "array" },
+        "tujuanPembelajaran": { "type": "string", "maxLength": 1500 },
+        "materi": { "type": "string", "maxLength": 500 },
+        "indikatorSoal": { "type": "string", "maxLength": 1500 },
+        "cognitiveLevel": { "type": "string", "enum": ["C1", "C2", "C3", "C4", "C5", "C6"] },
+        "difficulty": { "type": "string", "enum": ["Mudah", "Sedang", "Sulit"] },
+        "weight": { "type": "number" },
+        "sourceReference": { "type": "string", "maxLength": 300 },
+        "explanation": { "type": "string", "maxLength": 4000 },
+        "locked": { "type": "boolean" },
+        "approved": { "type": "boolean" },
+        "validation": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "assessmentId",
+        "ownerId",
+        "type",
+        "orderIndex",
+        "stimulus",
+        "questionText",
+        "options",
+        "correctAnswer",
+        "correctAnswers",
+        "pgkVariant",
+        "bsAnswer",
+        "matchingLeft",
+        "matchingRight",
+        "matchingKeys",
+        "shortAnswerKey",
+        "shortAnswerAlternatives",
+        "essayIdealAnswer",
+        "essayRubric",
+        "tujuanPembelajaran",
+        "materi",
+        "indikatorSoal",
+        "cognitiveLevel",
+        "difficulty",
+        "weight",
+        "sourceReference",
+        "explanation",
+        "locked",
+        "approved",
+        "validation",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna dan peran RBAC (terisolasi per pemilik dan admin)."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Catatan UID admin terpercaya (Wakasek Kurikulum)."
+    },
+    "/schoolSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/SchoolSettings" },
+      "description": "Pengaturan resmi kop surat dan default asesmen sekolah."
+    },
+    "/sourceMaterials/{sourceId}": {
+      "schema": { "$ref": "#/entities/SourceMaterial" },
+      "description": "Pustaka sumber materi ajar dan ATP hasil upload/OCR yang dapat digunakan kembali."
+    },
+    "/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/Assessment" },
+      "description": "Arsip dan proyek aktif perangkat asesmen sumatif."
+    },
+    "/assessments/{assessmentId}/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Subkoleksi butir soal per asesmen untuk efisiensi kuota dan batas 1MB."
+    }
+  }
+}

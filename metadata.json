@@ -1,0 +1,8 @@
+{
+  "name": "Aplikasi Penyusunan Soal Asesmen Sumatif AI — SMPN 2 Darmaraja",
+  "description": "Aplikasi web penyusunan perangkat soal asesmen sumatif berbantuan AI untuk Wakil Kepala Sekolah Bidang Kurikulum dan guru SMP Negeri 2 Darmaraja, Kabupaten Sumedang.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
