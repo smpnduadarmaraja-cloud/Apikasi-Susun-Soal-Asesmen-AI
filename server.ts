@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express, { Request, Response, NextFunction } from 'express';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -15,7 +16,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const IS_PROD = process.env.NODE_ENV === 'production';
+const IS_PROD =
+  process.env.NODE_ENV === 'production' || process.env.npm_lifecycle_event === 'start';
 
 // Load Firebase projectId from provisioned config
 let firebaseProjectId = process.env.FIREBASE_PROJECT_ID || '';
@@ -151,10 +153,156 @@ async function requireFirebaseAuth(req: AuthedRequest, res: Response, next: Next
   }
 }
 
-// ---------- Gemini Retry Helper ----------
-function formatGeminiError(err: unknown): { status: number; message: string } {
+type GeminiModelId = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+
+const FALLBACK_MODEL: Record<GeminiModelId, GeminiModelId> = {
+  'gemini-4-hydrogen': 'gemini-3.1-flash-lite',
+  'gemini-3.1-flash-lite': 'gemini-4-hydrogen',
+};
+
+function isRateLimitError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status =
+    err && typeof err === 'object' && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : 0;
+  return (
+    status === 429 ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.toLowerCase().includes('rate limit') ||
+    msg.toLowerCase().includes('quota')
+  );
+}
+
+function isTransientError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status =
+    err && typeof err === 'object' && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : 0;
+  return (
+    status === 503 ||
+    status === 502 ||
+    status === 504 ||
+    msg.includes('503') ||
+    msg.includes('502') ||
+    msg.includes('504') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('DEADLINE_EXCEEDED') ||
+    msg.includes('overloaded') ||
+    msg.includes('fetch failed') ||
+    msg.includes('ECONNRESET')
+  );
+}
+
+function parseRetryDelayMs(err: unknown): number | null {
+  const msg = err instanceof Error ? err.message : String(err);
+  // Match patterns like "retry in 18.4s", "retryDelay":"20s", "retryDelay": "15.2s"
+  const secMatch =
+    msg.match(/retry(?:\s+in|Delay["']?\s*[:=]\s*["']?)(\d+(?:\.\d+)?)\s*s/i) ||
+    msg.match(/after\s+(\d+(?:\.\d+)?)\s*seconds?/i);
+  if (secMatch) {
+    const ms = Math.ceil(Number(secMatch[1]) * 1000);
+    if (Number.isFinite(ms) && ms > 0) {
+      return Math.min(Math.max(ms, 2_000), 45_000);
+    }
+  }
+  return null;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// ---------- In-Process AI Request Queue & Cooldown Gate ----------
+// Serializes bursts from concurrent teachers and enforces gentle spacing to avoid 429 storms.
+const MAX_CONCURRENT_AI = 1;
+const MIN_AI_SPACING_MS = 1_600;
+const MAX_AI_QUEUE_LEN = 25;
+
+interface QueueEntry {
+  run: () => Promise<void>;
+  reject: (err: unknown) => void;
+  isAborted?: () => boolean;
+}
+
+const aiQueue: QueueEntry[] = [];
+let activeAiWorkers = 0;
+let lastAiDispatchAt = 0;
+const modelCooldownUntil: Record<GeminiModelId, number> = {
+  'gemini-4-hydrogen': 0,
+  'gemini-3.1-flash-lite': 0,
+};
+
+function drainAiQueue(): void {
+  while (activeAiWorkers < MAX_CONCURRENT_AI && aiQueue.length > 0) {
+    const entry = aiQueue.shift()!;
+    if (entry.isAborted?.()) {
+      entry.reject(new HttpError(499, 'Permintaan dibatalkan oleh pengguna.'));
+      continue;
+    }
+    activeAiWorkers++;
+    (async () => {
+      try {
+        const waitSpacing = Math.max(0, lastAiDispatchAt + MIN_AI_SPACING_MS - Date.now());
+        if (waitSpacing > 0) {
+          await sleep(waitSpacing);
+        }
+        if (entry.isAborted?.()) {
+          entry.reject(new HttpError(499, 'Permintaan dibatalkan oleh pengguna.'));
+          return;
+        }
+        lastAiDispatchAt = Date.now();
+        await entry.run();
+      } finally {
+        activeAiWorkers--;
+        drainAiQueue();
+      }
+    })();
+  }
+}
+
+function enqueueAiSlot<T>(task: () => Promise<T>, isAborted?: () => boolean): Promise<T> {
+  if (aiQueue.length >= MAX_AI_QUEUE_LEN) {
+    return Promise.reject(
+      new HttpError(
+        429,
+        'Antrean layanan AI sekolah sedang penuh karena banyak permintaan bersamaan. Mohon tunggu 30 detik lalu coba lagi.'
+      )
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    aiQueue.push({
+      isAborted,
+      reject,
+      run: async () => {
+        try {
+          resolve(await task());
+        } catch (err) {
+          reject(err);
+        }
+      },
+    });
+    drainAiQueue();
+  });
+}
+
+function watchResponseAbort(res: Response): () => boolean {
+  let aborted = false;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      aborted = true;
+    }
+  });
+  return () => aborted;
+}
+
+function formatGeminiError(err: unknown): { status: number; message: string; retryAfterSec?: number } {
   if (err instanceof HttpError) {
-    return { status: err.status, message: err.message };
+    return {
+      status: err.status,
+      message: err.message,
+      retryAfterSec: err.status === 429 ? 20 : undefined,
+    };
   }
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
@@ -164,17 +312,26 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
         'Akses API Gemini ditolak atau API key tidak valid. Periksa pengaturan di panel Settings > Secrets.',
     };
   }
-  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+  if (isRateLimitError(err)) {
+    const parsedMs = parseRetryDelayMs(err);
+    const retrySec = parsedMs ? Math.max(10, Math.ceil(parsedMs / 1000)) : 20;
     return {
       status: 429,
-      message:
-        'Kuota permintaan AI sementara penuh (429). Mohon tunggu beberapa saat lalu coba lagi, atau pilih model Flash Lite.',
+      retryAfterSec: retrySec,
+      message: `Kuota permintaan AI sementara penuh setelah antrean & percobaan ulang otomatis. Mohon tunggu sekitar ${retrySec} detik lalu coba lagi.`,
     };
   }
   if (msg.includes('NOT_FOUND') || msg.includes('404')) {
     return {
       status: 404,
-      message: 'Model AI yang dipilih tidak tersedia saat ini. Gunakan Gemini 4 Flash di menu Pengaturan.',
+      message: 'Model AI yang dipilih tidak tersedia saat ini. Gunakan model utama di menu Pengaturan.',
+    };
+  }
+  if (isTransientError(err)) {
+    return {
+      status: 503,
+      retryAfterSec: 12,
+      message: 'Layanan AI sedang sibuk sementara. Mohon tunggu beberapa detik lalu coba lagi.',
     };
   }
   return {
@@ -183,22 +340,112 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   };
 }
 
-async function callWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+function sendGeminiError(res: Response, err: unknown): void {
+  if (res.writableEnded) return;
+  const f = formatGeminiError(err);
+  if (f.status === 499) return;
+  if (f.retryAfterSec) {
+    res.setHeader('Retry-After', String(f.retryAfterSec));
+  }
+  res.status(f.status).json({ error: f.message, retryAfterSec: f.retryAfterSec });
+}
+
+async function callGeminiQueued<T>(
+  preferredModel: GeminiModelId,
+  invoke: (modelId: GeminiModelId) => Promise<T>,
+  isAborted?: () => boolean
+): Promise<{ result: T; modelUsed: GeminiModelId; usedFallback: boolean }> {
+  const MAX_TOTAL_WAIT_MS = 52_000;
+  const startedAt = Date.now();
+  const secondaryModel = FALLBACK_MODEL[preferredModel];
+
+  // If preferred model is actively rate-limited (>2s left) and secondary is ready, switch immediately
+  const now = Date.now();
+  const initialModel: GeminiModelId =
+    modelCooldownUntil[preferredModel] > now + 2_000 && modelCooldownUntil[secondaryModel] <= now
+      ? secondaryModel
+      : preferredModel;
+
+  // Plan: try initial -> if 429/503 switch to alternate -> then retry alternating with backoff
+  const candidateSequence: GeminiModelId[] = [
+    initialModel,
+    initialModel === preferredModel ? secondaryModel : preferredModel,
+    'gemini-3.1-flash-lite',
+    preferredModel,
+  ];
+
   let lastErr: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+  for (let i = 0; i < candidateSequence.length; i++) {
+    if (isAborted?.()) {
+      throw new HttpError(499, 'Permintaan dibatalkan oleh pengguna.');
+    }
+
+    const activeModel = candidateSequence[i];
+    const cooldownWait = Math.max(0, modelCooldownUntil[activeModel] - Date.now());
+    const elapsed = Date.now() - startedAt;
+
+    if (cooldownWait > 0) {
+      // If another attempt remains on a model with shorter cooldown, skip ahead first
+      const altModel = FALLBACK_MODEL[activeModel];
+      if (i < candidateSequence.length - 1 && modelCooldownUntil[altModel] <= Date.now()) {
+        continue;
+      }
+      if (elapsed + cooldownWait > MAX_TOTAL_WAIT_MS) {
+        if (lastErr) throw lastErr;
+        const waitCap = Math.max(0, MAX_TOTAL_WAIT_MS - elapsed);
+        if (waitCap > 1_000) await sleep(waitCap);
+      } else {
+        await sleep(cooldownWait + Math.floor(Math.random() * 500));
+      }
+    }
+
     try {
-      return await fn();
+      const result = await enqueueAiSlot(() => invoke(activeModel), isAborted);
+      return {
+        result,
+        modelUsed: activeModel,
+        usedFallback: activeModel !== preferredModel,
+      };
     } catch (err) {
       lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      const retryable =
-        msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('429') || msg.includes('fetch failed');
-      if (!retryable || attempt === maxRetries) {
+      if (err instanceof HttpError && err.status === 499) {
         throw err;
       }
-      await new Promise((r) => setTimeout(r, 1200 * Math.pow(2, attempt)));
+
+      const rateLimited = isRateLimitError(err);
+      const transient = isTransientError(err);
+      if (!rateLimited && !transient) {
+        throw err;
+      }
+
+      const hintMs = parseRetryDelayMs(err);
+      const backoffMs = hintMs ?? Math.min(2_800 * Math.pow(2, i), 16_000);
+      if (rateLimited) {
+        modelCooldownUntil[activeModel] = Math.max(
+          modelCooldownUntil[activeModel],
+          Date.now() + backoffMs
+        );
+      }
+
+      const nextModel = candidateSequence[i + 1];
+      if (!nextModel) {
+        throw err;
+      }
+
+      // If switching to a fresh, non-cooled-down fallback model, only pause briefly
+      if (nextModel !== activeModel && modelCooldownUntil[nextModel] <= Date.now()) {
+        await sleep(650 + Math.floor(Math.random() * 350));
+      } else {
+        const remainingBudget = MAX_TOTAL_WAIT_MS - (Date.now() - startedAt);
+        const pauseMs = Math.min(backoffMs + Math.floor(Math.random() * 600), remainingBudget);
+        if (pauseMs <= 500) {
+          throw err;
+        }
+        await sleep(pauseMs);
+      }
     }
   }
+
   throw lastErr;
 }
 
@@ -310,9 +557,9 @@ async function runGeminiOcr(
 ): Promise<string> {
   const ai = getGeminiClient();
   const base64 = buffer.toString('base64');
-  const response = await callWithRetry(() =>
+  const { result: response } = await callGeminiQueued(modelId, (activeModel) =>
     ai.models.generateContent({
-      model: modelId,
+      model: activeModel,
       contents: {
         parts: [
           {
@@ -367,21 +614,60 @@ function truncateText(text: string): { text: string; truncated: boolean } {
   return { text: normalized, truncated: false };
 }
 
+function compactWhitespace(input: string): string {
+  return input
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function buildSourceContext(
   sources: { fileName: string; extractedText: string }[],
-  maxTotalChars = 110_000
+  maxTotalChars = 60_000
 ): string {
   if (!Array.isArray(sources) || sources.length === 0) return '';
-  const perDocBudget = Math.floor(maxTotalChars / sources.length);
-  return sources
-    .map((s, idx) => {
-      const name = String(s.fileName || `Dokumen_${idx + 1}`).slice(0, 180);
-      const body = String(s.extractedText || '').trim();
+  const cleaned = sources.map((s, idx) => ({
+    name: String(s.fileName || `Dokumen_${idx + 1}`).slice(0, 180),
+    body: compactWhitespace(String(s.extractedText || '')),
+  }));
+
+  // Redistribute unused character budget from short docs (e.g., ATP) to longer modules
+  const budgets = new Array<number>(cleaned.length).fill(0);
+  let remaining = maxTotalChars;
+  const unresolved = cleaned.map((_, i) => i);
+  while (unresolved.length > 0) {
+    const share = Math.floor(remaining / unresolved.length);
+    const nextUnresolved: number[] = [];
+    let consumed = 0;
+    for (const idx of unresolved) {
+      if (cleaned[idx].body.length <= share) {
+        budgets[idx] = cleaned[idx].body.length;
+        consumed += cleaned[idx].body.length;
+      } else {
+        nextUnresolved.push(idx);
+      }
+    }
+    remaining -= consumed;
+    if (nextUnresolved.length === unresolved.length) {
+      for (const idx of nextUnresolved) {
+        budgets[idx] = Math.max(1_200, Math.floor(remaining / nextUnresolved.length));
+      }
+      break;
+    }
+    unresolved.length = 0;
+    unresolved.push(...nextUnresolved);
+  }
+
+  return cleaned
+    .map((docItem, idx) => {
+      const limit = budgets[idx];
       const snippet =
-        body.length > perDocBudget
-          ? body.slice(0, perDocBudget) + '\n[...teks diringkas karena batas konteks...]'
-          : body;
-      return `[[SUMBER ${idx + 1}: ${name}]]\n${snippet}\n[[AKHIR SUMBER ${idx + 1}]]`;
+        docItem.body.length > limit
+          ? docItem.body.slice(0, limit) + '\n[...teks diringkas untuk hemat kuota AI...]'
+          : docItem.body;
+      return `[[SUMBER ${idx + 1}: ${docItem.name}]]\n${snippet}\n[[AKHIR SUMBER ${idx + 1}]]`;
     })
     .join('\n\n');
 }
@@ -588,7 +874,8 @@ async function startServer() {
 
       const modelId = resolveModel(model);
       const ai = getGeminiClient();
-      const context = buildSourceContext(validSources);
+      const context = buildSourceContext(validSources, 60_000);
+      const isAborted = watchResponseAbort(res);
 
       const prompt = `Anda adalah ahli kurikulum SMP dan evaluator asesmen Kurikulum Merdeka di SMP Negeri 2 Darmaraja.
 Analisislah SELURUH dokumen sumber berikut secara teliti untuk mata pelajaran ${identity?.subject || '-'}, Kelas ${identity?.grade || '-'}, Semester ${identity?.semester || '-'}, Tahun Ajaran ${identity?.academicYear || '-'}, Jenis Asesmen: ${identity?.fullDocumentTitle || 'Asesmen Sumatif'}.
@@ -605,15 +892,21 @@ ATURAN WAJIB:
 DOKUMEN SUMBER:
 ${context}`;
 
-      const response = await callWithRetry(() =>
-        ai.models.generateContent({
-          model: modelId,
-          contents: prompt,
-          config: {
-            systemInstruction:
-              'Anda adalah pakar kurikulum dan evaluasi pendidikan SMP Indonesia. Kembalikan JSON valid sesuai skema tanpa teks di luar JSON.',
-            responseMimeType: 'application/json',
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+      const {
+        result: response,
+        modelUsed,
+        usedFallback,
+      } = await callGeminiQueued(
+        modelId,
+        (activeModel) =>
+          ai.models.generateContent({
+            model: activeModel,
+            contents: prompt,
+            config: {
+              systemInstruction:
+                'Anda adalah pakar kurikulum dan evaluasi pendidikan SMP Indonesia. Kembalikan JSON valid sesuai skema tanpa teks di luar JSON.',
+              responseMimeType: 'application/json',
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             responseSchema: {
               type: Type.OBJECT,
               properties: {
@@ -662,7 +955,8 @@ ${context}`;
               },
             },
           },
-        })
+        }),
+        isAborted
       );
 
       const parsed = safeJsonParse<Record<string, unknown>>(
@@ -671,9 +965,11 @@ ${context}`;
       );
 
       res.json({
+        usedFallback,
+        modelUsed,
         analysis: {
           analyzedAt: new Date().toISOString(),
-          modelUsed: modelId,
+          modelUsed,
           ringkasanUmum: String(parsed.ringkasanUmum || ''),
           atp: Array.isArray(parsed.atp) ? parsed.atp.map(String) : [],
           tujuanPembelajaran: Array.isArray(parsed.tujuanPembelajaran)
@@ -705,8 +1001,7 @@ ${context}`;
         },
       });
     } catch (err) {
-      const f = formatGeminiError(err);
-      res.status(f.status).json({ error: f.message });
+      sendGeminiError(res, err);
     }
   });
 
@@ -720,11 +1015,18 @@ ${context}`;
         const total = Math.max(6, Math.min(60, Number(targetTotalQuestions) || 25));
         const modelId = resolveModel(model);
         const ai = getGeminiClient();
+        const isAborted = watchResponseAbort(res);
 
-        const response = await callWithRetry(() =>
-          ai.models.generateContent({
-            model: modelId,
-            contents: `Rekomendasikan distribusi jumlah soal dan bobot nilai yang seimbang (total skor WAJIB tepat 100, total jumlah soal WAJIB tepat ${total}) untuk 6 bentuk soal asesmen sumatif SMP:
+        const {
+          result: response,
+          modelUsed,
+          usedFallback,
+        } = await callGeminiQueued(
+          modelId,
+          (activeModel) =>
+            ai.models.generateContent({
+              model: activeModel,
+              contents: `Rekomendasikan distribusi jumlah soal dan bobot nilai yang seimbang (total skor WAJIB tepat 100, total jumlah soal WAJIB tepat ${total}) untuk 6 bentuk soal asesmen sumatif SMP:
 - PG (Pilihan Ganda)
 - PGK (Pilihan Ganda Kompleks)
 - BS (Benar-Salah)
@@ -760,7 +1062,8 @@ Pastikan setiap 6 bentuk soal minimal mendapat 1 soal, dan total (count * weight
                 },
               },
             },
-          })
+          }),
+          isAborted
         );
 
         const parsed = safeJsonParse<{
@@ -768,10 +1071,9 @@ Pastikan setiap 6 bentuk soal minimal mendapat 1 soal, dan total (count * weight
           distribusi?: { type: string; count: number; weightPerQuestion: number }[];
         }>(response.text, 'Gagal membaca rekomendasi komposisi dari AI.');
 
-        res.json(parsed);
+        res.json({ ...parsed, modelUsed, usedFallback });
       } catch (err) {
-        const f = formatGeminiError(err);
-        res.status(f.status).json({ error: f.message });
+        sendGeminiError(res, err);
       }
     }
   );
@@ -810,7 +1112,9 @@ Pastikan setiap 6 bentuk soal minimal mendapat 1 soal, dan total (count * weight
 
         const modelId = resolveModel(model);
         const ai = getGeminiClient();
-        const context = buildSourceContext(sources, 95_000);
+        const contextBudget = analysis ? 42_000 : 52_000;
+        const context = buildSourceContext(sources, contextBudget);
+        const isAborted = watchResponseAbort(res);
         const optionLetters = pgOptionCount === 5 ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C', 'D'];
 
         const typeRules: Record<string, string> = {
@@ -884,15 +1188,21 @@ ${existingNote}
 DOKUMEN SUMBER:
 ${context}`;
 
-        const response = await callWithRetry(() =>
-          ai.models.generateContent({
-            model: modelId,
-            contents: prompt,
-            config: {
-              systemInstruction:
-                'Anda adalah penulis soal asesmen sumatif SMP bersertifikat di Indonesia. Hasilkan JSON valid berisi array questions sesuai jumlah yang diminta.',
-              responseMimeType: 'application/json',
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        const {
+          result: response,
+          modelUsed,
+          usedFallback,
+        } = await callGeminiQueued(
+          modelId,
+          (activeModel) =>
+            ai.models.generateContent({
+              model: activeModel,
+              contents: prompt,
+              config: {
+                systemInstruction:
+                  'Anda adalah penulis soal asesmen sumatif SMP bersertifikat di Indonesia. Hasilkan JSON valid berisi array questions sesuai jumlah yang diminta.',
+                responseMimeType: 'application/json',
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
               responseSchema: {
                 type: Type.OBJECT,
                 properties: {
@@ -973,7 +1283,8 @@ ${context}`;
                 },
               },
             },
-          })
+          }),
+          isAborted
         );
 
         const parsed = safeJsonParse<{ questions?: Record<string, unknown>[] }>(
@@ -1089,10 +1400,9 @@ ${context}`;
           };
         });
 
-        res.json({ questions: normalized });
+        res.json({ questions: normalized, modelUsed, usedFallback });
       } catch (err) {
-        const f = formatGeminiError(err);
-        res.status(f.status).json({ error: f.message });
+        sendGeminiError(res, err);
       }
     }
   );
@@ -1111,7 +1421,8 @@ ${context}`;
         }
         const modelId = resolveModel(model);
         const ai = getGeminiClient();
-        const context = Array.isArray(sources) ? buildSourceContext(sources, 50_000) : '';
+        const context = Array.isArray(sources) ? buildSourceContext(sources, 22_000) : '';
+        const isAborted = watchResponseAbort(res);
 
         const actionText =
           mode === 'alternative'
@@ -1154,13 +1465,19 @@ ${JSON.stringify(
 
 ${context ? `DOKUMEN SUMBER (UTAMAKAN REFERENSI INI):\n${context}` : ''}`;
 
-        const response = await callWithRetry(() =>
-          ai.models.generateContent({
-            model: modelId,
-            contents: prompt,
-            config: {
-              responseMimeType: 'application/json',
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        const {
+          result: response,
+          modelUsed,
+          usedFallback,
+        } = await callGeminiQueued(
+          modelId,
+          (activeModel) =>
+            ai.models.generateContent({
+              model: activeModel,
+              contents: prompt,
+              config: {
+                responseMimeType: 'application/json',
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
               responseSchema: {
                 type: Type.OBJECT,
                 properties: {
@@ -1225,17 +1542,17 @@ ${context ? `DOKUMEN SUMBER (UTAMAKAN REFERENSI INI):\n${context}` : ''}`;
                 },
               },
             },
-          })
+          }),
+          isAborted
         );
 
         const parsed = safeJsonParse<Record<string, unknown>>(
           response.text,
           'Gagal membaca usulan perbaikan soal dari AI.'
         );
-        res.json({ suggestion: parsed });
+        res.json({ suggestion: parsed, modelUsed, usedFallback });
       } catch (err) {
-        const f = formatGeminiError(err);
-        res.status(f.status).json({ error: f.message });
+        sendGeminiError(res, err);
       }
     }
   );
@@ -1253,7 +1570,8 @@ ${context ? `DOKUMEN SUMBER (UTAMAKAN REFERENSI INI):\n${context}` : ''}`;
         }
         const modelId = resolveModel(model);
         const ai = getGeminiClient();
-        const context = Array.isArray(sources) ? buildSourceContext(sources, 75_000) : '';
+        const context = Array.isArray(sources) ? buildSourceContext(sources, 36_000) : '';
+        const isAborted = watchResponseAbort(res);
 
         const compactQuestions = questions.map((q: Record<string, unknown>, i: number) => ({
           id: q.id,
@@ -1302,13 +1620,19 @@ ${JSON.stringify(compactQuestions)}
 
 ${context ? `DOKUMEN SUMBER:\n${context}` : ''}`;
 
-        const response = await callWithRetry(() =>
-          ai.models.generateContent({
-            model: modelId,
-            contents: prompt,
-            config: {
-              responseMimeType: 'application/json',
-              thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        const {
+          result: response,
+          modelUsed,
+          usedFallback,
+        } = await callGeminiQueued(
+          modelId,
+          (activeModel) =>
+            ai.models.generateContent({
+              model: activeModel,
+              contents: prompt,
+              config: {
+                responseMimeType: 'application/json',
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
               responseSchema: {
                 type: Type.OBJECT,
                 properties: {
@@ -1343,7 +1667,8 @@ ${context ? `DOKUMEN SUMBER:\n${context}` : ''}`;
                 },
               },
             },
-          })
+          }),
+          isAborted
         );
 
         const parsed = safeJsonParse<{
@@ -1383,7 +1708,8 @@ ${context ? `DOKUMEN SUMBER:\n${context}` : ''}`;
         });
 
         res.json({
-          modelUsed: modelId,
+          modelUsed,
+          usedFallback,
           validatedAt: nowIso,
           ringkasan: String(parsed.ringkasan || ''),
           duplikasiTerdeteksi: Array.isArray(parsed.duplikasiTerdeteksi)
@@ -1392,8 +1718,7 @@ ${context ? `DOKUMEN SUMBER:\n${context}` : ''}`;
           results: normalizedResults,
         });
       } catch (err) {
-        const f = formatGeminiError(err);
-        res.status(f.status).json({ error: f.message });
+        sendGeminiError(res, err);
       }
     }
   );

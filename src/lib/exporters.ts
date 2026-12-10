@@ -226,8 +226,8 @@ function buildDocxKop(
                     children: [
                       new ImageRun({
                         data: crestBytes,
-                        transformation: { width: 64, height: 64 },
-                        type: 'jpg',
+                        transformation: { width: 56, height: 66 },
+                        type: 'png',
                       }),
                     ],
                   }),
@@ -1172,7 +1172,7 @@ function drawPdfKop(
 
   if (crestDataUrl && assessment.exportPrefs.includeLogo) {
     try {
-      pdf.addImage(crestDataUrl, 'JPEG', marginLeft, startY, 17, 17);
+      pdf.addImage(crestDataUrl, 'PNG', marginLeft, startY, 15.3, 18);
     } catch {
       // Ignore if unsupported format
     }

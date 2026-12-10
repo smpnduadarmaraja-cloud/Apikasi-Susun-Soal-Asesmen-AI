@@ -20,7 +20,7 @@ export const SCHOOL_OFFICIAL = {
     'Alamat: Jalan Pataruman, Desa Neglasari, Kecamatan Darmaraja, Kabupaten Sumedang, Jawa Barat.',
 };
 
-export const SCHOOL_CREST_URL = '/src/assets/images/school_crest_logo_1796705555840.jpg';
+export const SCHOOL_CREST_URL = '/assets/aistudio/duraja-01-removebg-preview_2b169c86.png';
 export const SCHOOL_CAMPUS_URL = '/src/assets/images/school_campus_editorial_1796705556039.jpg';
 
 export const ALLOWED_AI_MODELS: {

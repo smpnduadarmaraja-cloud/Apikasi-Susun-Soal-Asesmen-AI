@@ -94,8 +94,12 @@ export function GeneratorView({
     setError(null);
     setProgressPct(5);
 
+    let workingQuestions = [...questions];
+    let savedAnyBatch = false;
+    let fallbackUsedCount = 0;
+    const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
     try {
-      let workingQuestions = [...questions];
       const existingTexts = workingQuestions.map((q) => q.questionText).filter(Boolean);
 
       for (let i = 0; i < activeTypes.length; i++) {
@@ -150,25 +154,41 @@ export function GeneratorView({
         >[] = [];
 
         let remaining = needed;
+        const maxPerChunk = type === 'URAIAN' || type === 'MENJODOHKAN' ? 6 : 15;
         while (remaining > 0) {
-          const chunkQty = Math.min(remaining, type === 'URAIAN' || type === 'MENJODOHKAN' ? 6 : 12);
-          const batchRes = await generateQuestionBatchWithAI({
-            questionType: type,
-            count: chunkQty,
-            weightPerQuestion: row.weightPerQuestion,
-            pgOptionCount: assessment.composition.pgOptionCount,
-            pgkVariant: assessment.composition.pgkVariant,
-            matchingPairCount: assessment.composition.matchingPairCount,
-            identity: assessment.identity,
-            sources: sourcePayload,
-            analysis: assessment.analysis,
-            quality: assessment.quality,
-            existingQuestionTexts: [
-              ...existingTexts,
-              ...generatedRaw.map((g) => g.questionText),
-            ],
-            model: assessment.aiModel,
-          });
+          if (savedAnyBatch || generatedRaw.length > 0) {
+            await pause(1_200);
+          }
+          const chunkQty = Math.min(remaining, maxPerChunk);
+          const batchRes = await generateQuestionBatchWithAI(
+            {
+              questionType: type,
+              count: chunkQty,
+              weightPerQuestion: row.weightPerQuestion,
+              pgOptionCount: assessment.composition.pgOptionCount,
+              pgkVariant: assessment.composition.pgkVariant,
+              matchingPairCount: assessment.composition.matchingPairCount,
+              identity: assessment.identity,
+              sources: sourcePayload,
+              analysis: assessment.analysis,
+              quality: assessment.quality,
+              existingQuestionTexts: [
+                ...existingTexts,
+                ...generatedRaw.map((g) => g.questionText),
+              ],
+              model: assessment.aiModel,
+            },
+            {
+              onWait: (sec) => {
+                setProgressText(
+                  `Antrean AI sedang padat. Mengantre ulang otomatis untuk ${meta.label} dalam ${sec} detik...`
+                );
+              },
+              onFallback: () => {
+                fallbackUsedCount++;
+              },
+            }
+          );
           generatedRaw.push(...batchRes);
           remaining -= chunkQty;
         }
@@ -198,6 +218,7 @@ export function GeneratorView({
           }))
         );
         workingQuestions = [...workingQuestions, ...created];
+        savedAnyBatch = true;
         created.forEach((c) => existingTexts.push(c.questionText));
         setProgressPct(Math.round(((i + 1) / activeTypes.length) * 95));
       }
@@ -206,11 +227,19 @@ export function GeneratorView({
       setProgressPct(100);
       setProgressText('Seluruh soal berhasil disusun dan disimpan otomatis.');
       onNotify(
-        `Berhasil menyusun soal. Total saat ini: ${workingQuestions.length} butir.`,
+        fallbackUsedCount > 0
+          ? `Berhasil menyusun soal (total ${workingQuestions.length} butir). Sebagian dialihkan otomatis ke model cadangan saat antrean padat.`
+          : `Berhasil menyusun soal. Total saat ini: ${workingQuestions.length} butir.`,
         'success'
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal menghasilkan soal dengan AI.';
+      if (savedAnyBatch) {
+        await onQuestionsReplaced(workingQuestions, 'generated');
+      }
+      const rawMsg = err instanceof Error ? err.message : 'Gagal menghasilkan soal dengan AI.';
+      const msg = savedAnyBatch
+        ? `${rawMsg} Soal jenis sebelumnya sudah tersimpan aman—klik "Lengkapi Soal yang Kurang" untuk melanjutkan.`
+        : rawMsg;
       setError(msg);
       onNotify(msg, 'error');
     } finally {
@@ -236,8 +265,10 @@ export function GeneratorView({
 
     setGenerating(true);
     setError(null);
+    let working = [...questions];
+    let savedAny = false;
+    const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
     try {
-      let working = [...questions];
       const byType = new Map<QuestionType, Question[]>();
       targets.forEach((t) => {
         byType.set(t.type, [...(byType.get(t.type) || []), t]);
@@ -245,26 +276,36 @@ export function GeneratorView({
 
       const entries = Array.from(byType.entries());
       for (let i = 0; i < entries.length; i++) {
+        if (i > 0) await pause(1_200);
         const [type, list] = entries[i];
         setProgressText(
           `Membuat ulang ${list.length} soal ${QUESTION_TYPE_META[type].label} terpilih...`
         );
         setProgressPct(Math.round(((i + 0.5) / entries.length) * 90));
         const row = assessment.composition.rows[type];
-        const generated = await generateQuestionBatchWithAI({
-          questionType: type,
-          count: list.length,
-          weightPerQuestion: list[0].weight || row?.weightPerQuestion || 2,
-          pgOptionCount: assessment.composition.pgOptionCount,
-          pgkVariant: assessment.composition.pgkVariant,
-          matchingPairCount: assessment.composition.matchingPairCount,
-          identity: assessment.identity,
-          sources: sourcePayload,
-          analysis: assessment.analysis,
-          quality: assessment.quality,
-          existingQuestionTexts: working.map((q) => q.questionText),
-          model: assessment.aiModel,
-        });
+        const generated = await generateQuestionBatchWithAI(
+          {
+            questionType: type,
+            count: list.length,
+            weightPerQuestion: list[0].weight || row?.weightPerQuestion || 2,
+            pgOptionCount: assessment.composition.pgOptionCount,
+            pgkVariant: assessment.composition.pgkVariant,
+            matchingPairCount: assessment.composition.matchingPairCount,
+            identity: assessment.identity,
+            sources: sourcePayload,
+            analysis: assessment.analysis,
+            quality: assessment.quality,
+            existingQuestionTexts: working.map((q) => q.questionText),
+            model: assessment.aiModel,
+          },
+          {
+            onWait: (sec) => {
+              setProgressText(
+                `Antrean AI sedang padat. Mencoba ulang otomatis dalam ${sec} detik...`
+              );
+            },
+          }
+        );
 
         await batchDeleteQuestions(
           assessment.id,
@@ -284,6 +325,7 @@ export function GeneratorView({
         );
         const removedSet = new Set(list.map((l) => l.id));
         working = [...working.filter((q) => !removedSet.has(q.id)), ...created];
+        savedAny = true;
       }
 
       await onQuestionsReplaced(working, 'generated');
@@ -291,6 +333,9 @@ export function GeneratorView({
       setProgressPct(100);
       onNotify(`${targets.length} soal terpilih berhasil dibuat ulang.`, 'success');
     } catch (err) {
+      if (savedAny) {
+        await onQuestionsReplaced(working, 'generated');
+      }
       const msg = err instanceof Error ? err.message : 'Gagal membuat ulang soal terpilih.';
       setError(msg);
       onNotify(msg, 'error');

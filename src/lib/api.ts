@@ -28,6 +28,49 @@ async function readJsonOrThrow<T>(resp: Response): Promise<T> {
   return data as T;
 }
 
+const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function fetchAiJson<T>(
+  url: string,
+  body: unknown,
+  options: {
+    maxRetries?: number;
+    onWait?: (seconds: number, attempt: number) => void;
+    onFallback?: (modelUsed: string) => void;
+  } = {}
+): Promise<T> {
+  const maxRetries = options.maxRetries ?? 1;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const headers = await getAuthBearerHeader();
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+
+    if ((resp.status === 429 || resp.status === 503) && attempt < maxRetries) {
+      const headerSec = Number(resp.headers.get('Retry-After'));
+      const waitSec =
+        Number.isFinite(headerSec) && headerSec > 0
+          ? Math.min(Math.max(Math.ceil(headerSec), 6), 30)
+          : resp.status === 429
+          ? 15
+          : 8;
+      options.onWait?.(waitSec, attempt + 1);
+      await waitMs(waitSec * 1000);
+      continue;
+    }
+
+    const parsed = await readJsonOrThrow<T & { usedFallback?: boolean; modelUsed?: string }>(resp);
+    if (parsed && typeof parsed === 'object' && parsed.usedFallback && parsed.modelUsed) {
+      options.onFallback?.(parsed.modelUsed);
+    }
+    return parsed;
+  }
+
+  throw new Error('Antrean AI sedang padat. Silakan coba lagi beberapa saat lagi.');
+}
+
 export interface ParsedFileResult {
   fileName: string;
   fileSize: number;
@@ -67,13 +110,7 @@ export async function analyzeSourcesWithAI(params: {
   identity: AssessmentIdentity;
   model: AllowedModelId;
 }): Promise<SourceAnalysis> {
-  const headers = await getAuthBearerHeader();
-  const resp = await fetch('/api/ai/analyze-sources', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(params),
-  });
-  const data = await readJsonOrThrow<{ analysis: SourceAnalysis }>(resp);
+  const data = await fetchAiJson<{ analysis: SourceAnalysis }>('/api/ai/analyze-sources', params);
   return data.analysis;
 }
 
@@ -86,41 +123,56 @@ export async function recommendCompositionWithAI(params: {
   alasan: string;
   distribusi: { type: QuestionType; count: number; weightPerQuestion: number }[];
 }> {
-  const headers = await getAuthBearerHeader();
-  const resp = await fetch('/api/ai/recommend-composition', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(params),
-  });
-  return readJsonOrThrow(resp);
+  return fetchAiJson('/api/ai/recommend-composition', params);
 }
 
-export async function generateQuestionBatchWithAI(params: {
-  questionType: QuestionType;
-  count: number;
-  weightPerQuestion: number;
-  pgOptionCount: 4 | 5;
-  pgkVariant: PgkVariant;
-  matchingPairCount: number;
-  identity: AssessmentIdentity;
-  sources: Pick<SourceMaterial, 'fileName' | 'extractedText'>[];
-  analysis: SourceAnalysis | null;
-  quality: QualityConfig;
-  existingQuestionTexts: string[];
-  model: AllowedModelId;
-}): Promise<Omit<Question, 'id' | 'assessmentId' | 'ownerId' | 'orderIndex' | 'locked' | 'approved' | 'validation' | 'createdAt' | 'updatedAt'>[]> {
-  const headers = await getAuthBearerHeader();
-  const resp = await fetch('/api/ai/generate-questions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(params),
-  });
-  const data = await readJsonOrThrow<{
+export async function generateQuestionBatchWithAI(
+  params: {
+    questionType: QuestionType;
+    count: number;
+    weightPerQuestion: number;
+    pgOptionCount: 4 | 5;
+    pgkVariant: PgkVariant;
+    matchingPairCount: number;
+    identity: AssessmentIdentity;
+    sources: Pick<SourceMaterial, 'fileName' | 'extractedText'>[];
+    analysis: SourceAnalysis | null;
+    quality: QualityConfig;
+    existingQuestionTexts: string[];
+    model: AllowedModelId;
+  },
+  callbacks?: {
+    onWait?: (seconds: number, attempt: number) => void;
+    onFallback?: (modelUsed: string) => void;
+  }
+): Promise<
+  Omit<
+    Question,
+    | 'id'
+    | 'assessmentId'
+    | 'ownerId'
+    | 'orderIndex'
+    | 'locked'
+    | 'approved'
+    | 'validation'
+    | 'createdAt'
+    | 'updatedAt'
+  >[]
+> {
+  const data = await fetchAiJson<{
     questions: Omit<
       Question,
-      'id' | 'assessmentId' | 'ownerId' | 'orderIndex' | 'locked' | 'approved' | 'validation' | 'createdAt' | 'updatedAt'
+      | 'id'
+      | 'assessmentId'
+      | 'ownerId'
+      | 'orderIndex'
+      | 'locked'
+      | 'approved'
+      | 'validation'
+      | 'createdAt'
+      | 'updatedAt'
     >[];
-  }>(resp);
+  }>('/api/ai/generate-questions', params, callbacks);
   return data.questions;
 }
 
@@ -132,15 +184,9 @@ export async function improveQuestionWithAI(params: {
   sources: Pick<SourceMaterial, 'fileName' | 'extractedText'>[];
   model: AllowedModelId;
 }): Promise<Partial<Question> & { catatanPerubahan?: string }> {
-  const headers = await getAuthBearerHeader();
-  const resp = await fetch('/api/ai/improve-question', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(params),
-  });
-  const data = await readJsonOrThrow<{
+  const data = await fetchAiJson<{
     suggestion: Partial<Question> & { catatanPerubahan?: string };
-  }>(resp);
+  }>('/api/ai/improve-question', params);
   return data.suggestion;
 }
 
@@ -157,11 +203,5 @@ export async function validateQuestionsWithAI(params: {
   duplikasiTerdeteksi: string[];
   results: (QuestionValidation & { id: string })[];
 }> {
-  const headers = await getAuthBearerHeader();
-  const resp = await fetch('/api/ai/validate-questions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(params),
-  });
-  return readJsonOrThrow(resp);
+  return fetchAiJson('/api/ai/validate-questions', params);
 }
